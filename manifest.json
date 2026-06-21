@@ -1,7 +1,7 @@
 {
   "id": "bible-verse-tips",
   "name": "Bible Verse Tips",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minAppVersion": "1.4.0",
   "description": "Hover any Bible reference to preview the verse; click to read the whole chapter, with an inline translation switcher.",
   "author": "Joel Wong",
