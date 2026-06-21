@@ -222,11 +222,11 @@ const VERSIONS = [
 const VERSION_MAP = new Map(VERSIONS.map((v) => [v.key, v]));
 
 const DEFAULT_SETTINGS = {
-  translation: 'nlt',
+  translation: 'niv2011', // NIV (2011)
   showOn: 'hover', // 'hover' | 'click'
   openChapterOnClick: true,
   hoverDelay: 120,
-  keepOpenOnHover: false, // if true, moving the mouse onto the popover keeps it open
+  keepOpenOnHover: true, // moving the mouse onto the popover keeps it open
 };
 
 function currentVersion(plugin) {
