@@ -21,6 +21,7 @@ try {
   CM_STATE = require('@codemirror/state');
 } catch (e) {
   CM_VIEW = null;
+  CM_STATE = null;
 }
 
 /* ------------------------------------------------------------------ *
@@ -137,10 +138,14 @@ const BOOK_PART = ALL_SURFACE.map((s) => esc(s).replace(/ /g, '\\s*')).join('|')
 // Case-SENSITIVE (no /i): references are virtually always capitalized,
 // which avoids matching ordinary words like "job 2 days".
 //   group1 = book   group2 = chapter   group3 = start verse   group4 = end verse
-const REF_RE = new RegExp(
-  `(${BOOK_PART})\\.?\\s*(\\d{1,3})(?::(\\d{1,3})(?:\\s*[-\\u2013\\u2014]\\s*(\\d{1,3}))?)?`,
-  'g'
-);
+const REF_PATTERN =
+  `(${BOOK_PART})\\.?\\s*(\\d{1,3})(?::(\\d{1,3})(?:\\s*[-\\u2013\\u2014]\\s*(\\d{1,3}))?)?`;
+
+// A fresh regex per use — a single shared /g regex carries mutable lastIndex,
+// which is unsafe across the post-processor, editor builder, and lookup modal.
+function newRefRe() {
+  return new RegExp(REF_PATTERN, 'g');
+}
 
 /* ------------------------------------------------------------------ *
  *  Translations — same list as the Bible Reference plugin.
@@ -251,11 +256,13 @@ function buildEditorExtension(plugin) {
 
   function build(view) {
     const builder = new RangeSetBuilder();
+    // visibleRanges are sorted ascending and each slice is scanned left to
+    // right, so builder.add() always receives ranges in ascending order.
     for (const { from, to } of view.visibleRanges) {
       const text = view.state.doc.sliceString(from, to);
-      REF_RE.lastIndex = 0;
+      const re = newRefRe();
       let m;
-      while ((m = REF_RE.exec(text))) {
+      while ((m = re.exec(text))) {
         const info = plugin.parseMatch(m);
         if (!info) continue;
         const start = from + m.index;
@@ -395,13 +402,14 @@ module.exports = class BibleVerseTips extends Plugin {
 
     // Command: open a chapter / look up a reference manually.
     this.addCommand({
-      id: 'open-bible-reference',
-      name: 'Open Bible reference…',
+      id: 'open-reference',
+      name: 'Open reference',
       callback: () => new LookupModal(this.app, this).open(),
     });
   }
 
   onunload() {
+    clearTimeout(this._hideT);
     this.hidePopover();
     if (this.popover) this.popover.remove();
   }
@@ -436,12 +444,12 @@ module.exports = class BibleVerseTips extends Plugin {
 
   replaceInTextNode(node) {
     const text = node.nodeValue;
-    REF_RE.lastIndex = 0;
+    const re = newRefRe();
     let match;
     let last = 0;
     let frag = null;
 
-    while ((match = REF_RE.exec(text))) {
+    while ((match = re.exec(text))) {
       const info = this.parseMatch(match);
       if (!info) continue;
       if (!frag) frag = document.createDocumentFragment();
@@ -612,8 +620,12 @@ module.exports = class BibleVerseTips extends Plugin {
       if (this._popToken !== token) return; // superseded
       let show = verses;
       if (info.vStart != null) {
-        const end = info.vEnd != null ? info.vEnd : info.vStart;
-        show = verses.filter((v) => v.verse >= info.vStart && v.verse <= end);
+        // Tolerate a reversed range (e.g. 16-2) by ordering the bounds.
+        const a = info.vStart;
+        const b = info.vEnd != null ? info.vEnd : info.vStart;
+        const lo = Math.min(a, b);
+        const hi = Math.max(a, b);
+        show = verses.filter((v) => v.verse >= lo && v.verse <= hi);
       }
       body.empty();
       this.renderVerses(body, show);
@@ -790,7 +802,7 @@ class ChapterModal extends Modal {
       href: this.plugin.gatewayUrl(reference),
     });
     ext.setAttr('target', '_blank');
-    ext.setAttr('rel', 'noopener');
+    ext.setAttr('rel', 'noopener noreferrer');
   }
 }
 
@@ -812,8 +824,7 @@ class LookupModal extends Modal {
     });
     input.focus();
     const go = () => {
-      const m = REF_RE.exec(input.value.trim());
-      REF_RE.lastIndex = 0;
+      const m = newRefRe().exec(input.value.trim());
       const info = m ? this.plugin.parseMatch(m) : null;
       if (!info) {
         new Notice('Could not recognise that reference.');
@@ -918,8 +929,8 @@ class BibleVerseSettingsTab extends PluginSettingTab {
           })
       );
 
-    const note = containerEl.createDiv({ cls: 'bvt-settings-note' });
-    note.setText(
+    new Setting(containerEl).setName('About').setHeading();
+    new Setting(containerEl).setDesc(
       'References are detected in Reading view and Live Preview. Verse text is fetched online (bible-api.com / bolls.life) and cached for the session.'
     );
   }

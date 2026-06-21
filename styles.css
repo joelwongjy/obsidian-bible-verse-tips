@@ -96,10 +96,12 @@
   cursor: pointer;
   appearance: none;
   -webkit-appearance: none;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'><path fill='gray' d='M3 4.5L6 7.5L9 4.5'/></svg>");
+  /* Chevron drawn from theme-colored gradients so it adapts to light/dark. */
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
+    linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
+  background-position: right 9px center, right 5px center;
+  background-size: 4px 4px, 4px 4px;
   background-repeat: no-repeat;
-  background-position: right 6px center;
-  background-size: 11px;
   text-overflow: ellipsis;
   transition: background-color 0.12s ease, color 0.12s ease;
 }
@@ -208,9 +210,6 @@
   color: var(--text-accent);
   margin-right: 6px;
 }
-.bvt-cvt {
-  /* run verses together like a reading bible */
-}
 
 .bvt-chap-footer {
   margin-top: 18px;
@@ -247,10 +246,4 @@
   width: 100%;
   border-radius: 12px;
   padding: 10px;
-}
-
-.bvt-settings-note {
-  margin-top: 16px;
-  font-size: 12px;
-  color: var(--text-muted);
 }
