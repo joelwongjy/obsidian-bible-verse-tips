@@ -5,6 +5,10 @@ Preview Bible verses inline and read whole chapters without leaving your notes.
 **Hover** any Bible reference — in **Reading view** *and* **Live Preview** — to
 preview the verse in a clean popover, then **click** the reference to open the
 whole chapter in a distraction-free reader (with ‹ › chapter navigation).
+Passages are laid out Bible Gateway-style — prose flows in paragraphs, poetry
+keeps its line breaks, and section headings are shown where the translation
+provides them. Every preview and the chapter reader link to the passage on
+Bible Gateway.
 
 **On mobile**, *tap* a reference to show the preview; tap the version code to
 switch translation, and tap anywhere else to dismiss.
@@ -32,28 +36,32 @@ Latin / Portuguese / German / Greek / Hebrew / Chinese.
 
 ## Settings
 
+Just two:
+
 - **Default translation** — the version used until you switch in the popover.
 - **Show verse preview on** — *Hover* (preview on hover; click opens the chapter)
   or *Click* (click shows the preview). Mobile always uses tap.
-- **Click opens full chapter** — hover mode only; turn off to make click show the
-  preview instead.
-- **Keep preview open when hovering it** — hover mode only; turn on to mouse onto
-  the preview to use the switcher and scroll longer passages.
-- **Hover delay** — how long before the preview appears.
+
+Everything else lives inside the preview itself: the translation switcher,
+**Read full chapter**, and **Bible Gateway** links are always in the popover
+(header and footer stay pinned while the passage scrolls).
 
 Command palette: **"Open Bible reference…"** jumps to any chapter directly.
 
 ## Network use
 
-Verse text is fetched on demand from two public Bible APIs and cached for the
+Verse text is fetched on demand from public Bible APIs and cached for the
 session:
 
-- [bolls.life](https://bolls.life) — NIV, NLT, ESV, NKJV, NASB and most others.
+- [api.nlt.to](https://api.nlt.to) — Tyndale's official NLT API, which carries
+  the NLT's real section headings, paragraphs, and poetry layout.
+- [bolls.life](https://bolls.life) — NIV, ESV, NKJV, NASB and most others
+  (also the NLT fallback).
 - [bible-api.com](https://bible-api.com) — public-domain texts (WEB, KJV, …).
 
 Only the reference you hover/open (e.g. `John 3`) is sent. Nothing else leaves
-your vault. The "Open on Bible Gateway" link in the chapter reader opens
-[biblegateway.com](https://www.biblegateway.com) in your browser.
+your vault. The "Bible Gateway" link in the preview popover and chapter reader
+opens [biblegateway.com](https://www.biblegateway.com) in your browser.
 
 ## Credits
 

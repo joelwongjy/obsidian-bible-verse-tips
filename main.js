@@ -224,27 +224,167 @@ const VERSION_MAP = new Map(VERSIONS.map((v) => [v.key, v]));
 const DEFAULT_SETTINGS = {
   translation: 'niv2011', // NIV (2011)
   showOn: 'hover', // 'hover' | 'click'
-  openChapterOnClick: true,
-  hoverDelay: 120,
-  keepOpenOnHover: true, // moving the mouse onto the popover keeps it open
 };
+
+// Fixed behavior (not settings): short delay before the hover preview shows,
+// and the popover is always an interactive card you can mouse onto.
+const HOVER_DELAY = 120;
 
 function currentVersion(plugin) {
   return VERSION_MAP.get(plugin.settings.translation) || VERSION_MAP.get('web');
 }
 
-// Strip HTML tags / decode the handful of entities bolls returns.
-function cleanText(t) {
-  return (t || '')
-    .replace(/<[^>]*>/g, '')
+// Decode the handful of entities bolls returns.
+function decodeEntities(t) {
+  return t
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/\s+/g, ' ')
+    .replace(/&#39;|&apos;/g, "'");
+}
+
+// Words allowed lowercase inside a Title Case heading.
+const HEADING_SMALL_WORDS = new Set([
+  'a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'from', 'in', 'is',
+  'of', 'on', 'or', 'over', 'the', 'to', 'with',
+]);
+
+// NIV(1984)-style headings arrive inline: "The Word Became Flesh<br/>In the
+// beginning…". A heading line is short Title Case with no end punctuation —
+// which poetry lines ("Even though I walk", "he restores my soul.") are not.
+function isHeadingLine(line) {
+  if (!line || line.length > 48) return false;
+  if (/[.,;:!?”"’]$/.test(line)) return false;
+  if (!/^[A-Z0-9“‘]/.test(line)) return false;
+  for (const w of line.split(' ')) {
+    const c = w.replace(/^[“”"'‘’(]+/, '').charAt(0);
+    if (!c) return false;
+    if (!/[A-Z0-9]/.test(c) && !HEADING_SMALL_WORDS.has(w.toLowerCase()))
+      return false;
+  }
+  return true;
+}
+
+// Normalize a raw verse (bolls HTML or bible-api plain text) into
+// { heading, text } — text keeps '\n' where the source marks poetry
+// line breaks; heading is a section title to render above the verse.
+function parseVerseText(raw) {
+  let t = raw || '';
+  // Strong's numbers / footnote markers carry no display text.
+  t = t.replace(/<S>[^<]*<\/S>/gi, '').replace(/<sup>[^<]*<\/sup>/gi, '');
+  t = t.replace(/<br\s*\/?>/gi, '\n');
+  // Explicit heading (e.g. NIV 2011 psalm titles: "<b>A psalm of David.</b>").
+  let heading = null;
+  const b = t.match(/^\s*<b>([^<]+)<\/b>\s*/i);
+  if (b) {
+    heading = decodeEntities(b[1]).replace(/\s+/g, ' ').trim();
+    t = t.slice(b[0].length);
+  }
+  t = t.replace(/<[^>]*>/g, '');
+  t = decodeEntities(t);
+  t = t
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ ?\n ?/g, '\n')
+    .replace(/\n{2,}/g, '\n')
     .trim();
+  if (!heading) {
+    const nl = t.indexOf('\n');
+    if (nl > 0) {
+      const first = t.slice(0, nl).trim();
+      if (isHeadingLine(first)) {
+        heading = first;
+        t = t.slice(nl + 1).trim();
+      }
+    }
+  }
+  return { heading, text: t };
+}
+
+/* ------------------------------------------------------------------ *
+ *  NLT — Tyndale's official API (api.nlt.to) returns the publisher's
+ *  full markup: real section headings, paragraph breaks, and poetry
+ *  indentation — the same structure Bible Gateway renders. Parsed into
+ *  the shared verse model: heading, para (verse starts a new
+ *  paragraph/stanza), '\n' poetry lines, leading '\t' = deeper indent.
+ * ------------------------------------------------------------------ */
+const NLT_API = 'https://api.nlt.to/api/passages';
+// Tyndale's public sample key; register a personal one at api.nlt.to.
+const NLT_KEY = 'TEST';
+
+// Remove <span class="cls">…</span> including nested spans (footnote
+// bodies contain inner spans, so a non-greedy regex would cut short).
+function stripBalancedSpan(html, cls) {
+  const open = new RegExp('<span class="' + cls + '"[^>]*>', 'i');
+  let m;
+  while ((m = open.exec(html))) {
+    const re = /<\/?span\b[^>]*>/gi;
+    re.lastIndex = m.index + m[0].length;
+    let depth = 1;
+    let t = null;
+    while (depth > 0 && (t = re.exec(html)))
+      depth += t[0][1] === '/' ? -1 : 1;
+    const end = t ? t.index + t[0].length : html.length;
+    html = html.slice(0, m.index) + html.slice(end);
+  }
+  return html;
+}
+
+function parseNltChapter(html) {
+  const verses = [];
+  const re = /<verse_export[^>]*\bvn="(\d+)"[^>]*>([\s\S]*?)<\/verse_export>/g;
+  let m;
+  while ((m = re.exec(html))) {
+    const verse = parseInt(m[1], 10);
+    // Collapse the source's own formatting whitespace first — only the
+    // markers we insert below may carry line/paragraph meaning.
+    let seg = m[2].replace(/\s+/g, ' ');
+    // Section heading (h3/h4 "subhead") or psalm inscription ("psa-title").
+    const cleanFrag = (s) =>
+      decodeEntities(s.replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim();
+    const sub = seg.match(/<h[1-6] class="subhead">([\s\S]*?)<\/h[1-6]>/i);
+    const psa = seg.match(/<p class="psa-title">([\s\S]*?)<\/p>/i);
+    const heading = sub ? cleanFrag(sub[1]) : null;
+    // Psalm inscriptions ("A psalm of David.") render as an italic line.
+    const inscription = psa ? cleanFrag(psa[1]) : null;
+    seg = seg
+      .replace(/<h[1-6][\s\S]*?<\/h[1-6]>/gi, '') // headings & chapter numbers
+      .replace(/<p class="psa-title">[\s\S]*?<\/p>/gi, '')
+      .replace(/<a class="a-tn">[\s\S]*?<\/a>/gi, ''); // footnote asterisks
+    seg = stripBalancedSpan(seg, 'tn'); // footnote bodies
+    seg = seg
+      .replace(/<span class="vn">[^<]*<\/span>/gi, '')
+      // Map the NLT paragraph classes onto our markers: body*/sp*/"-sp"
+      // start a paragraph or stanza (\u2029); poetN opens a line, with
+      // tabs marking indent depth.
+      .replace(/<p class="([^"]*)"[^>]*>/gi, (_all, cls) => {
+        let out = '';
+        if (/^body/.test(cls) || /(^|-)sp$/.test(cls) || /-sp(-|$)/.test(cls))
+          out = '\u2029';
+        if (/^poet/.test(cls)) {
+          const lvl = parseInt((cls.match(/^poet(\d)/) || [])[1] || '1', 10);
+          out += '\n' + '\t'.repeat(Math.max(0, Math.min(2, lvl - 1)));
+        } else if (!out) {
+          out = '\u2029';
+        }
+        return out;
+      })
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]*>/g, '');
+    seg = decodeEntities(seg)
+      .replace(/[ \u00A0]+/g, ' ')
+      .replace(/ ?([\n\u2029\t]) ?/g, '$1');
+    const para = /^[\n ]*\u2029/.test(seg);
+    const poet = /^[ \u2029]*\n/.test(seg); // verse opens as a poetry line
+    seg = seg
+      .replace(/^[\n \u2029]+/, '')
+      .replace(/\u2029/g, '\n') // rare mid-verse paragraph → line break
+      .replace(/\n{2,}/g, '\n')
+      .replace(/[\n\t ]+$/, '');
+    verses.push({ verse, heading, inscription, text: seg, para, poet });
+  }
+  return verses;
 }
 
 /* ------------------------------------------------------------------ *
@@ -298,7 +438,9 @@ function buildEditorExtension(plugin) {
 
 module.exports = class BibleVerseTips extends Plugin {
   async onload() {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    // Pick only current keys so stale settings from old versions fall away.
+    const saved = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    this.settings = { translation: saved.translation, showOn: saved.showOn };
     this.cache = new Map();
 
     this.addSettingTab(new BibleVerseSettingsTab(this.app, this));
@@ -306,9 +448,8 @@ module.exports = class BibleVerseTips extends Plugin {
     // Single shared popover element.
     this.popover = document.body.createDiv({ cls: 'bvt-popover' });
     this.popover.addEventListener('mouseenter', () => {
-      // When the popover is non-interactive its pointer-events are off, so this
-      // never fires; when it IS interactive we keep it open so the mouse can
-      // reach the translation selector / chapter button.
+      // Mousing onto the popover keeps it open so the translation selector
+      // and footer links can be reached.
       this.popHovered = true;
     });
     this.popover.addEventListener('mouseleave', () => {
@@ -366,15 +507,13 @@ module.exports = class BibleVerseTips extends Plugin {
       e.stopPropagation();
       const info = this.readInfo(el);
       if (!info) return;
-      // Mobile tap, or "Show preview on: Click" → show the preview (the chapter
-      // is then opened from the button inside it). Otherwise click opens the
-      // chapter directly (when enabled).
+      // Mobile tap, or "Show preview on: Click" → show the preview (the
+      // chapter opens from the footer link inside it). In hover mode the
+      // preview is already showing, so click opens the chapter directly.
       if (IS_MOBILE || this.settings.showOn === 'click') {
         this.showPopover(el, info);
-      } else if (this.settings.openChapterOnClick) {
-        this.openChapter(info);
       } else {
-        this.showPopover(el, info);
+        this.openChapter(info);
       }
     });
 
@@ -524,17 +663,14 @@ module.exports = class BibleVerseTips extends Plugin {
     this.refHovered = true;
     clearTimeout(this._showT);
     clearTimeout(this._hideT);
-    this._showT = setTimeout(
-      () => this.showPopover(target, info),
-      this.settings.hoverDelay
-    );
+    this._showT = setTimeout(() => this.showPopover(target, info), HOVER_DELAY);
   }
 
   scheduleHide() {
     clearTimeout(this._hideT);
     this._hideT = setTimeout(() => {
       if (!this.popHovered && !this.refHovered) this.hidePopover();
-    }, 160);
+    }, 260);
   }
 
   hidePopover() {
@@ -542,17 +678,6 @@ module.exports = class BibleVerseTips extends Plugin {
     this.popover.classList.remove('bvt-show');
     this._popToken = null;
     this._popTarget = null;
-  }
-
-  // The popover is an interactive card (translation selector + chapter button)
-  // when shown on tap/click, or when the user opts to keep it open on hover.
-  // In plain transient-hover mode it stays a non-interactive tooltip.
-  isInteractive() {
-    return (
-      IS_MOBILE ||
-      this.settings.showOn === 'click' ||
-      !!this.settings.keepOpenOnHover
-    );
   }
 
   // Inline translation switcher, grouped by language.
@@ -586,31 +711,41 @@ module.exports = class BibleVerseTips extends Plugin {
     const token = {};
     this._popToken = token;
     this._popTarget = target;
-    const interactive = this.isInteractive();
     const pop = this.popover;
-    pop.classList.toggle('bvt-interactive', interactive);
     pop.empty();
 
     const head = pop.createDiv({ cls: 'bvt-pop-ref' });
     head.createSpan({ text: info.ref });
-    if (interactive) {
-      // Switch translation right here; re-render in the chosen version.
-      head.appendChild(this.buildVersionSelect(() => this.showPopover(target, info)));
-    } else {
-      head.createSpan({
-        cls: 'bvt-pop-trans',
-        text: currentVersion(this).key.toUpperCase(),
-      });
-    }
+    // Switch translation right here; re-render in the chosen version.
+    head.appendChild(this.buildVersionSelect(() => this.showPopover(target, info)));
 
+    // Only the passage scrolls — header and footer stay pinned, so the
+    // chapter / Bible Gateway links are always reachable.
     const body = pop.createDiv({ cls: 'bvt-pop-body' });
     body.setText('Loading…');
 
-    // Passive hint only in transient-hover mode (there, clicking the reference
-    // opens the chapter). Interactive popovers stay clean — just verse + selector.
-    if (!interactive) {
-      pop.createDiv({ cls: 'bvt-hint', text: 'Click reference to read the chapter →' });
-    }
+    const foot = pop.createDiv({ cls: 'bvt-pop-footer' });
+    const chap = foot.createEl('a', {
+      cls: 'bvt-pop-link',
+      text: 'Read full chapter',
+      href: '#',
+    });
+    chap.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.openChapter(info);
+    });
+    const gw = foot.createEl('a', {
+      cls: 'bvt-pop-link',
+      text: 'Bible Gateway ↗',
+      href: this.gatewayUrl(info.ref),
+    });
+    gw.setAttr('target', '_blank');
+    gw.setAttr('rel', 'noopener noreferrer');
+    gw.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.hidePopover();
+    });
 
     this.positionPopover(target);
     pop.classList.add('bvt-show');
@@ -656,15 +791,72 @@ module.exports = class BibleVerseTips extends Plugin {
     pop.style.top = `${Math.round(top)}px`;
   }
 
-  renderVerses(container, verses) {
+  // Bible Gateway-style layout: section headings, poetry as indented lines,
+  // prose flowed into paragraphs. When the source provides real paragraph
+  // breaks (v.para — Tyndale's NLT API), those are used verbatim; otherwise
+  // prose paragraphs close heuristically — after a few verses, at a sentence
+  // end, and not inside an open “…” quotation.
+  renderVerses(container, verses, showNumbers) {
     if (!verses || !verses.length) {
       container.setText('No text.');
       return;
     }
-    const multi = verses.length > 1;
+    if (showNumbers == null) showNumbers = verses.length > 1;
+    const explicit = verses.some((v) => v.para);
+    let para = null;
+    let poem = null;
+    let paraVerses = 0;
+    let quoteDepth = 0;
+    const closePara = () => {
+      para = null;
+      paraVerses = 0;
+      quoteDepth = 0;
+    };
     for (const v of verses) {
-      if (multi) container.createSpan({ cls: 'bvt-vn', text: String(v.verse) });
-      container.appendText(v.text + ' ');
+      if (v.heading) {
+        closePara();
+        poem = null;
+        container.createDiv({ cls: 'bvt-h', text: v.heading });
+      }
+      if (v.inscription) {
+        closePara();
+        poem = null;
+        container.createDiv({ cls: 'bvt-inscr', text: v.inscription });
+      }
+      if (!v.text) continue;
+      const lines = v.text.split('\n');
+      if (lines.length > 1 || v.poet) {
+        closePara();
+        if (v.para) poem = null; // stanza break
+        if (!poem) poem = container.createDiv({ cls: 'bvt-poem' });
+        lines.forEach((line, i) => {
+          const indented = line.startsWith('\t');
+          const ln = poem.createDiv({
+            cls: indented ? 'bvt-line bvt-line-in' : 'bvt-line',
+          });
+          if (i === 0 && showNumbers)
+            ln.createSpan({ cls: 'bvt-vn', text: String(v.verse) });
+          ln.appendText(line.replace(/^\t+/, ''));
+        });
+      } else {
+        poem = null;
+        if (explicit && v.para) closePara();
+        if (!para) para = container.createDiv({ cls: 'bvt-p' });
+        if (showNumbers)
+          para.createSpan({ cls: 'bvt-vn', text: String(v.verse) });
+        para.appendText(v.text + ' ');
+        if (!explicit) {
+          paraVerses++;
+          quoteDepth += (v.text.match(/“/g) || []).length;
+          quoteDepth -= (v.text.match(/”/g) || []).length;
+          if (
+            paraVerses >= 3 &&
+            /[.!?”"’)]$/.test(v.text) &&
+            (quoteDepth <= 0 || paraVerses >= 8)
+          )
+            closePara();
+        }
+      }
     }
   }
 
@@ -685,15 +877,26 @@ module.exports = class BibleVerseTips extends Plugin {
     const key = `${ver.key}|${canon}|${chapter}`;
     if (this.cache.has(key)) return this.cache.get(key);
 
-    let verses;
-    if (ver.src === 'bolls') {
+    let verses = null;
+    if (ver.key === 'nlt') {
+      // Tyndale's own API carries the NLT's real headings and paragraphs;
+      // fall back to bolls (flat text) if it's unreachable.
+      try {
+        verses = await this.fetchNltChapter(canon, chapter);
+      } catch (e) {
+        verses = null;
+      }
+    }
+    if (verses) {
+      // done
+    } else if (ver.src === 'bolls') {
       const num = BOOK_NUM.get(canon);
       const url = `${BOLLS_API}/${ver.key.toUpperCase()}/${num}/${chapter}/`;
       const res = await requestUrl({ url, throw: false });
       if (res.status < 200 || res.status >= 300)
         throw new Error('HTTP ' + res.status);
       const arr = res.json || JSON.parse(res.text);
-      verses = arr.map((x) => ({ verse: x.verse, text: cleanText(x.text) }));
+      verses = arr.map((x) => ({ verse: x.verse, ...parseVerseText(x.text) }));
     } else {
       const url =
         BIBLE_API +
@@ -705,10 +908,24 @@ module.exports = class BibleVerseTips extends Plugin {
       const data = res.json || JSON.parse(res.text);
       verses = (data.verses || []).map((x) => ({
         verse: x.verse,
-        text: cleanText(x.text),
+        ...parseVerseText(x.text),
       }));
     }
     this.cache.set(key, verses);
+    return verses;
+  }
+
+  async fetchNltChapter(canon, chapter) {
+    // NLT names the Song "Song of Songs"; every other canonical name works.
+    const book = canon === 'Song of Solomon' ? 'Song' : canon;
+    const url =
+      `${NLT_API}?ref=${encodeURIComponent(book)}.${chapter}` +
+      `&key=${encodeURIComponent(NLT_KEY)}`;
+    const res = await requestUrl({ url, throw: false });
+    if (res.status < 200 || res.status >= 300)
+      throw new Error('HTTP ' + res.status);
+    const verses = parseNltChapter(res.text);
+    if (!verses.length) throw new Error('empty NLT response');
     return verses;
   }
 
@@ -785,12 +1002,8 @@ class ChapterModal extends Modal {
     try {
       const verses = await this.plugin.fetchChapter(this.canon, this.chapter);
       body.empty();
-      for (const v of verses) {
-        const p = body.createDiv({ cls: 'bvt-cv' });
-        p.createSpan({ cls: 'bvt-cvn', text: String(v.verse) });
-        p.createSpan({ cls: 'bvt-cvt', text: v.text });
-      }
-      if (!verses.length) body.setText('No text found for this chapter.');
+      if (verses.length) this.plugin.renderVerses(body, verses, true);
+      else body.setText('No text found for this chapter.');
     } catch (e) {
       body.setText('Could not load this chapter. Check your connection.');
     }
@@ -880,7 +1093,7 @@ class BibleVerseSettingsTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName('Show verse preview on')
       .setDesc(
-        'Hover: preview on hover, click opens the chapter. Click: click shows the preview (with a “Read full chapter” button and translation switcher inside it). Mobile always uses tap.'
+        'Hover: preview on hover, click opens the chapter. Click: click shows the preview. Either way the preview links to the full chapter and Bible Gateway. Mobile always uses tap.'
       )
       .addDropdown((d) => {
         d.addOption('hover', 'Hover');
@@ -890,44 +1103,6 @@ class BibleVerseSettingsTab extends PluginSettingTab {
           await this.plugin.saveSettings();
         });
       });
-
-    new Setting(containerEl)
-      .setName('Click opens full chapter')
-      .setDesc(
-        'Hover mode only: clicking a reference opens the whole chapter. Turn off to make click show the preview instead.'
-      )
-      .addToggle((t) =>
-        t.setValue(this.plugin.settings.openChapterOnClick).onChange(async (v) => {
-          this.plugin.settings.openChapterOnClick = v;
-          await this.plugin.saveSettings();
-        })
-      );
-
-    new Setting(containerEl)
-      .setName('Keep preview open when hovering it')
-      .setDesc(
-        'Hover mode only. Off: the preview shows only while you hover the reference and closes when you move away. On: the preview becomes an interactive card you can mouse onto — with the translation switcher and chapter button — and scroll longer passages.'
-      )
-      .addToggle((t) =>
-        t.setValue(this.plugin.settings.keepOpenOnHover).onChange(async (v) => {
-          this.plugin.settings.keepOpenOnHover = v;
-          await this.plugin.saveSettings();
-        })
-      );
-
-    new Setting(containerEl)
-      .setName('Hover delay')
-      .setDesc('Milliseconds before the preview appears on hover.')
-      .addSlider((s) =>
-        s
-          .setLimits(0, 500, 20)
-          .setValue(this.plugin.settings.hoverDelay)
-          .setDynamicTooltip()
-          .onChange(async (v) => {
-            this.plugin.settings.hoverDelay = v;
-            await this.plugin.saveSettings();
-          })
-      );
 
     new Setting(containerEl).setName('About').setHeading();
     new Setting(containerEl).setDesc(
