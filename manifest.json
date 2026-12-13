@@ -1,9 +1,9 @@
 {
   "id": "bible-verse-tips",
   "name": "Bible Verse Tips",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "minAppVersion": "1.4.0",
-  "description": "Hover any Bible reference to preview the verse; click to read the whole chapter, with an inline translation switcher.",
+  "description": "Preview Bible verses, read chapters alongside your notes, compare translations and insert passages as quotes or callouts.",
   "author": "Joel Wong",
   "authorUrl": "https://github.com/joelwongjy",
   "isDesktopOnly": false
